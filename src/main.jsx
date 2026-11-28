@@ -8,7 +8,7 @@ function Pricing() {
   return (
     <section>
       <h2>Plans</h2>
-      <ul><li><strong>Starter</strong> $9</li><li><strong>Pro plan</strong> $29</li></ul>
+      <ul><li><strong>Starter</strong> $9</li><li><strong>Pro plan</strong> $39</li></ul>
     </section>
   );
 }
