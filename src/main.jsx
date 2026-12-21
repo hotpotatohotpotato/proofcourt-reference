@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client';
 
 function Hero() {
-  return <header><h1>Northwind Studio</h1><p>We design calm websites.</p></header>;
+  return <header><h1>Northwind Studio</h1><p>We design calm, fast websites.</p></header>;
 }
 
 function Pricing() {
