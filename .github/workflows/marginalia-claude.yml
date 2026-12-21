@@ -1,0 +1,112 @@
+# Marginalia -> Claude Code, method (a). SVXDEV-1118.
+#
+# Copy this file into YOUR repository as  .github/workflows/marginalia-claude.yml
+# (the repository Proofcourt is installed on; the one named in PC_GITHUB_REPO).
+#
+# WHAT IT DOES. When Proofcourt opens an issue with the label  marginalia-claude, this workflow runs
+# Claude Code on YOUR runner, signed in with YOUR OWN Claude plan. Proofcourt never sees the token.
+# - A work issue: Claude edits files. The steps below commit them to marginalia/<request-id> and open ONE
+#   pull request.
+# - A planning issue: Claude writes the work order. The steps below post it as a reply comment.
+#
+# WHO DOES WHAT. Claude gets file tools only: no shell, no git, no gh. The issue holds client text, so the
+# branch name, the push and the pull request are done by fixed steps and not by the model.
+#
+# WHAT IT NEVER DOES. It never merges. For the lock that does not depend on this file, add the ruleset from
+# docs/install/github-app.md: nobody can push to your default branch, and a pull request needs one human approval.
+#
+# BEFORE YOU USE IT
+#  1. Repository -> Settings -> Secrets and variables -> Actions -> New repository secret:
+#     name  CLAUDE_CODE_OAUTH_TOKEN   value  the token that  claude setup-token  prints after you sign in with your
+#     own Claude plan (Pro, Max, Ultra, Team or Enterprise). It lasts one year. Runs use that plan, not API billing.
+#     Use only your OWN plan here. Each customer signs in with their own. To use an API key instead, change the
+#     claude_code_oauth_token line below to  anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+#  2. Repository -> Settings -> Actions -> General -> Workflow permissions: tick
+#     "Allow GitHub Actions to create and approve pull requests". Without it, no pull request can be opened.
+#  3. The slug  proofcourt-fix-agent  is filled in below (twice) with the slug of your Proofcourt GitHub App
+#     (github.com/apps/<slug>).
+#  4. On the Proofcourt worker, set  PC_DISPATCH_PLAN_AUTHORS=github-actions[bot]  (this file posts the plan
+#     with the workflow's own token, so that is the author).
+#
+# STATUS. Inputs checked against the action's action.yml, docs and source on 2026-12-21.
+# CHECK: not yet run on a live repository.
+name: Marginalia - Claude Code
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  claude:
+    # The label is the fixed Proofcourt label, AND the issue was opened by YOUR Proofcourt App.
+    if: >-
+      github.event.label.name == 'marginalia-claude' &&
+      github.event.issue.user.login == 'proofcourt-fix-agent[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: marginalia-claude-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude Code
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The workflow's own token, so the separate Claude GitHub App is not needed.
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # The action refuses bots unless they are named. Never use '*'.
+          allowed_bots: proofcourt-fix-agent[bot]
+          # A prompt starts the action's automation mode. The issue text is data for the action here; it never reaches a shell.
+          prompt: |
+            Do the task in the issue below. Follow its operator rules, with these changes for this runner:
+            - You have file tools only. Do NOT try to use git, create a branch, open a pull request or post a comment. Later steps do that for you.
+            - For a WORK task: edit the files. Make the smallest change that does the job. Also write a short summary of the change to the file .marginalia-reply.md in the repository root.
+            - For a PLANNING task: change no file. Write the work order, in the exact shape the issue gives and with both marker lines, to .marginalia-reply.md in the repository root.
+            - If the request is unclear or unsafe: change no file, and write why to .marginalia-reply.md.
+
+            ${{ github.event.issue.body }}
+          claude_args: |
+            --max-turns 25
+            --model claude-sonnet-5-5
+            --allowedTools "Read,Edit,Write,Glob,Grep"
+            --disallowedTools "Bash,WebFetch,WebSearch"
+
+      - name: Open the pull request, or post the reply
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          BASE: ${{ github.event.repository.default_branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          reply="$RUNNER_TEMP/reply.md"
+          if [ -f .marginalia-reply.md ]; then mv .marginalia-reply.md "$reply"; else echo "Claude Code wrote no summary." > "$reply"; fi
+
+          # Proofcourt writes this marker in the first lines of a work issue, before any client text. A plan has none.
+          id="$(printf '%s\n' "$ISSUE_BODY" | head -n 3 | grep -oE '^<!-- marginalia-request: [0-9a-f-]{36} -->' | grep -oE '[0-9a-f-]{36}' || true)"
+
+          if [ -z "$id" ] || [ -z "$(git status --porcelain)" ]; then
+            gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file "$reply"
+            exit 0
+          fi
+
+          branch="marginalia/$id"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -A
+          git commit -m "Marginalia request $id"
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "HEAD:refs/heads/$branch"
+          { printf 'marginalia-request: %s\n\nFor issue #%s.\n\n' "$id" "$ISSUE_NUMBER"; cat "$reply"; } > "$RUNNER_TEMP/pr.md"
+          gh pr create --repo "$REPO" --base "$BASE" --head "$branch" --title "Marginalia request ${id:0:8}" --body-file "$RUNNER_TEMP/pr.md"
