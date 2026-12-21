@@ -7,7 +7,7 @@ function Hero() {
 function Pricing() {
   return (
     <section>
-      <h2>Plans</h2>
+      <h2>Pricing</h2>
       <ul><li><strong>Starter</strong> $9</li><li><strong>Pro plan</strong> $29</li></ul>
     </section>
   );
